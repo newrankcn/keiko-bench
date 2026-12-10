@@ -1,0 +1,12 @@
+# 密钥配置与本地环境
+harbor/.env
+.DS_Store
+
+# 原始跑分产物（体积大，不入库；轻量汇总报告可按需归档到 reports/）
+runs/
+
+# Python 临时环境与缓存
+**/.venv/
+**/__pycache__/
+**/*.egg-info/
+.pytest_cache/
