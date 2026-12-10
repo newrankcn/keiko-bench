@@ -150,14 +150,13 @@ function readTailLines(filePath, maxLines = 8, maxBytes = 65_536) {
 }
 
 /**
- * 解析容器内 `keiko-events.jsonl`，提取当前轮次、活跃工具、重试/压缩数及可读事件流。
- * @param {string} eventsPath `keiko-events.jsonl` 路径
+ * 解析 `keiko-events.jsonl` 文本内容，提取当前轮次、活跃工具、重试/压缩数及可读事件流。
+ * @param {string} content JSONL 文本
+ * @param {number} mtimeMs 文件最后修改时间戳（毫秒）
  */
-function parseKeikoEvents(eventsPath) {
-  if (!fs.existsSync(eventsPath)) return null
-  const stat = fs.statSync(eventsPath)
-  const content = fs.readFileSync(eventsPath, 'utf8')
+function parseKeikoEventsContent(content, mtimeMs) {
   const lines = content.split(/\r?\n/).filter((line) => line.trim().length > 0)
+  if (lines.length === 0) return null
 
   let maxTurn = 0
   let toolTotal = 0
@@ -227,7 +226,7 @@ function parseKeikoEvents(eventsPath) {
 
   return {
     eventsCount: lines.length,
-    mtimeMs: stat.mtimeMs,
+    mtimeMs,
     maxTurn,
     toolTotal,
     toolFailed,
@@ -241,8 +240,99 @@ function parseKeikoEvents(eventsPath) {
   }
 }
 
+/** 读取宿主机已落盘的 `keiko-events.jsonl`。 */
+function parseKeikoEvents(eventsPath) {
+  if (!fs.existsSync(eventsPath)) return null
+  try {
+    const stat = fs.statSync(eventsPath)
+    const content = fs.readFileSync(eventsPath, 'utf8')
+    return parseKeikoEventsContent(content, stat.mtimeMs)
+  } catch {
+    return null
+  }
+}
+
+/** 列出当前运行中的 Docker 容器，供 Harbor 未实时挂载 `/logs/agent` 时直接从容器读取事件流。 */
+function listRunningContainers() {
+  try {
+    const out = execFileSync(
+      'docker',
+      ['ps', '--format', '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 },
+    )
+    return out
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const [id, name = '', project = ''] = line.split('\t')
+        return { id, name, project }
+      })
+  } catch {
+    return []
+  }
+}
+
+/** 根据 trial 目录名（如 `vllm-deepseek-streaming__lzhr5ub`）匹配对应的运行中主容器。 */
+function findTrialContainer(dirName, runningContainers) {
+  const needle = dirName.toLowerCase()
+  const matches = runningContainers.filter(
+    (c) =>
+      c.project.toLowerCase().includes(needle) ||
+      c.name.toLowerCase().includes(needle),
+  )
+  if (matches.length === 0) return null
+  return (
+    matches.find((c) => !/verifier/i.test(c.name) && !/verifier/i.test(c.project)) ||
+    matches[0]
+  )
+}
+
+/** 从运行中容器实时读取 `/logs/agent/keiko-events.jsonl` 与 `/logs/agent/keiko-gateway.log`。 */
+function readLiveContainerTelemetry(containerId) {
+  let events = null
+  let gatewayTail = []
+  try {
+    const out = execFileSync(
+      'docker',
+      [
+        'exec',
+        containerId,
+        'sh',
+        '-c',
+        'if [ -f /logs/agent/keiko-events.jsonl ]; then stat -c %Y /logs/agent/keiko-events.jsonl 2>/dev/null || echo 0; cat /logs/agent/keiko-events.jsonl; fi',
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500, maxBuffer: 16 * 1024 * 1024 },
+    )
+    if (out.trim().length > 0) {
+      const nl = out.indexOf('\n')
+      if (nl !== -1) {
+        const mtimeSec = Number(out.slice(0, nl).trim())
+        const mtimeMs = Number.isFinite(mtimeSec) && mtimeSec > 0 ? mtimeSec * 1000 : Date.now()
+        events = parseKeikoEventsContent(out.slice(nl + 1), mtimeMs)
+      }
+    }
+  } catch {
+    // 容器可能尚未启动完成或刚退出，静默忽略
+  }
+
+  if (!events) {
+    try {
+      const gwOut = execFileSync(
+        'docker',
+        ['exec', containerId, 'sh', '-c', 'tail -n 3 /logs/agent/keiko-gateway.log 2>/dev/null || true'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500 },
+      )
+      gatewayTail = gwOut.split(/\r?\n/).filter((line) => line.trim().length > 0)
+    } catch {
+      // 忽略
+    }
+  }
+
+  return { events, gatewayTail }
+}
+
 /** 汇总单个 trial 当前所处阶段、耗时、进度细节与最近日志。 */
-function inspectTrial(trialDir) {
+function inspectTrial(trialDir, runningContainers) {
   const dirName = path.basename(trialDir)
   const taskName = dirName.includes('__') ? dirName.split('__')[0] : dirName
   const trialStat = fs.statSync(trialDir)
@@ -250,9 +340,21 @@ function inspectTrial(trialDir) {
   const trialResult = readJsonSafe(path.join(trialDir, 'result.json'))
   const keikoResult = readJsonSafe(path.join(trialDir, 'agent', 'keiko-result.json'))
   const installDiag = readJsonSafe(path.join(trialDir, 'agent', 'keiko-install.json'))
-  const events = parseKeikoEvents(path.join(trialDir, 'agent', 'keiko-events.jsonl'))
+  let events = parseKeikoEvents(path.join(trialDir, 'agent', 'keiko-events.jsonl'))
   const trialLogTail = readTailLines(path.join(trialDir, 'trial.log'), 4)
-  const gatewayLogTail = readTailLines(path.join(trialDir, 'agent', 'keiko-gateway.log'), 3)
+  let gatewayLogTail = readTailLines(path.join(trialDir, 'agent', 'keiko-gateway.log'), 3)
+
+  // Harbor 0.28+ 在运行期间不实时 bind-mount `/logs/agent`，直接从运行中容器实时抓取事件流。
+  if (!trialResult && !keikoResult && !events) {
+    const container = findTrialContainer(dirName, runningContainers)
+    if (container) {
+      const live = readLiveContainerTelemetry(container.id)
+      if (live.events) events = live.events
+      if (gatewayLogTail.length === 0 && live.gatewayTail.length > 0) {
+        gatewayLogTail = live.gatewayTail
+      }
+    }
+  }
 
   const startedMs = trialResult?.started_at ? Date.parse(trialResult.started_at) : trialStat.birthtimeMs || trialStat.mtimeMs
   const finishedMs = trialResult?.finished_at ? Date.parse(trialResult.finished_at) : null
@@ -399,7 +501,8 @@ function pad(text, width) {
 function renderSnapshot(runDir, intervalSec, once) {
   const manifest = readJsonSafe(path.join(runDir, 'manifest.json'))
   const trialDirs = discoverTrialDirs(runDir)
-  const trials = trialDirs.map(inspectTrial)
+  const runningContainers = listRunningContainers()
+  const trials = trialDirs.map((dir) => inspectTrial(dir, runningContainers))
   const dockerActivity = getActiveDockerActivity()
 
   const counts = {
