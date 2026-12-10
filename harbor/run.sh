@@ -13,12 +13,16 @@ Usage:
   bash harbor/run.sh smoke [--task <task-name>] [--bundle <path>] [--keiko-repo <dir>] [--allow-dirty] [-- <extra harbor args>]
   bash harbor/run.sh sample [--n-tasks <count>] [--bundle <path>] [--keiko-repo <dir>] [--allow-dirty] [-- <extra harbor args>]
   bash harbor/run.sh full [--bundle <path>] [--keiko-repo <dir>] [--allow-dirty] [-- <extra harbor args>]
+  bash harbor/run.sh prepull [--list] [--task <substr>] [--n-tasks <count>] [--force] [--cache-dir <dir>]
+  bash harbor/run.sh watch [run-dir] [--interval <sec>] [--once]
   bash harbor/run.sh summarize <run-dir> [--out-json <file>] [--out-md <file>]
 
 Modes:
   smoke      L0 单题冒烟（并发 1，尝试 1；默认 --n-tasks 1，可用 --task 指定题目）
   sample     L1 小样本压测（默认 5 题，尝试 1，用于验证并发、缓存命中与超时边界）
   full       L2/L3 全量跑分（按 KEIKO_BENCH_CONCURRENCY / KEIKO_BENCH_ATTEMPTS 执行，默认要求 Git 工作区干净）
+  prepull    预先拉取已缓存题目的 Docker 镜像（带原生分层下载进度条与网速，支持 --list 查看）
+  watch      实时进度看板（查看当前 Docker 拉取/构建子进程、各题轮次/工具调用与最新日志）
   summarize  对已有跑分目录重新生成 summary.json 与 report.md
 
 Config:
@@ -181,6 +185,16 @@ if [[ "$MODE" == "summarize" ]]; then
   exec node "$HARBOR_DIR/summarize.mjs" "$@"
 fi
 
+if [[ "$MODE" == "prepull" ]]; then
+  load_dotenv_defaults "$ENV_FILE"
+  exec node "$HARBOR_DIR/prepull.mjs" "$@"
+fi
+
+if [[ "$MODE" == "watch" ]]; then
+  load_dotenv_defaults "$ENV_FILE"
+  exec node "$HARBOR_DIR/watch.mjs" "$@"
+fi
+
 if [[ "$MODE" != "smoke" && "$MODE" != "sample" && "$MODE" != "full" ]]; then
   echo "[keiko-bench] Unknown mode: $MODE" >&2
   usage
@@ -250,6 +264,8 @@ export KEIKO_BENCH_ENV="${KEIKO_BENCH_ENV:-docker}"
 export KEIKO_BENCH_CONCURRENCY="${KEIKO_BENCH_CONCURRENCY:-4}"
 export KEIKO_BENCH_ATTEMPTS="${KEIKO_BENCH_ATTEMPTS:-1}"
 export KEIKO_BENCH_RUNS_DIR="${KEIKO_BENCH_RUNS_DIR:-runs}"
+# 自定义 keiko/* 模型无需拉取 LiteLLM 远程 GitHub 定价表，默认使用本地内置表避免启动超时。
+export LITELLM_LOCAL_MODEL_COST_MAP="${LITELLM_LOCAL_MODEL_COST_MAP:-True}"
 
 if [[ -z "${KEIKO_BENCH_API_KEY:-}" ]]; then
   echo "[keiko-bench] Error: KEIKO_BENCH_API_KEY 未设置。请在 harbor/.env 或环境变量中配置。" >&2
@@ -441,6 +457,7 @@ echo "[keiko-bench] Keiko    : $KEIKO_VERSION${KEIKO_COMMIT:+ @ $KEIKO_COMMIT} |
 echo "[keiko-bench] Model    : $KEIKO_BENCH_MODEL_ID | API: $KEIKO_BENCH_API | Thinking: $KEIKO_BENCH_THINKING"
 echo "[keiko-bench] Bundle   : $BUNDLE_PATH"
 echo "[keiko-bench] Output   : $RUN_DIR"
+echo "[keiko-bench] Watch    : bash harbor/run.sh watch \"$RUN_DIR\""
 echo "[keiko-bench] Command  : ${HARBOR_CMD[*]}"
 
 export PYTHONPATH="$HARBOR_DIR${PYTHONPATH:+:$PYTHONPATH}"

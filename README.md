@@ -12,7 +12,9 @@
 | `harbor/keiko-headless.mjs` | 容器内无头执行器（零外部依赖，用服务包内置 Node 24 起停 Gateway、注入模型、以 `full` 模式跑完 Run、自动答复 `waiting_input` 并导出 Trace/Token） |
 | `harbor/keiko_agent.py` | Harbor `BaseInstalledAgent` 适配器（检测 glibc/架构、投递指定 `linux-x64/arm64` 服务包、执行任务并回填 `AgentContext`） |
 | `harbor/pyproject.toml` | Python 适配器包清单（支持 `uv` 可编辑安装或 `PYTHONPATH` 加载） |
-| `harbor/run.sh` | 统一跑分入口（`smoke` / `sample` / `full` / `summarize`，自动固化 `manifest.json` 并在跑完后汇总报告） |
+| `harbor/run.sh` | 统一跑分入口（`smoke` / `sample` / `full` / `prepull` / `watch` / `summarize`，自动固化 `manifest.json` 并在跑完后汇总报告） |
+| `harbor/prepull.mjs` | 预拉取已缓存题目的 Docker 镜像（调用原生 `docker pull` 显示分层进度条与网速，支持 `--list` 查看镜像状态） |
+| `harbor/watch.mjs` | 实时进度看板（展示活跃 `docker` 子进程、每题所处阶段、模型轮次、正在执行的工具与最新事件流） |
 | `harbor/summarize.mjs` | 汇总 Harbor `result.json` 与 Keiko `keiko-result.json`，输出总通过率、Pass^k、Prompt Cache 命中率、TTFT/TPS、工具失败率及 4 类失败归因 |
 | `reports/` | 轻量化版本评测报告归档目录（可选择性提交 `manifest.json` / `summary.json` / `report.md`） |
 | `runs/` | 原始跑分产物输出目录（默认忽略，不提交到 Git） |
@@ -109,6 +111,22 @@ KEIKO_BENCH_ATTEMPTS=1 bash harbor/run.sh full
 
 # L3 正式打榜（66 题 × 3 次，带标准误与 Pass^3）
 KEIKO_BENCH_ATTEMPTS=3 KEIKO_BENCH_CONCURRENCY=4 bash harbor/run.sh full
+```
+
+### 实时进度看板 & 预拉取镜像（带原生进度条）
+
+Harbor 跑分默认只显示总进度条，可以在另一个终端打开实时看板查看当前是在拉镜像/构建，还是 Keiko 正在执行第几轮工具调用：
+
+```bash
+# 实时追踪最新一次运行（默认每 2 秒刷新，支持 --once 输出单次快照）
+bash harbor/run.sh watch
+
+# 查看已缓存题目对应的 Docker 镜像状态（CACHED / NEED_PULL / BUILD_ONLY）
+bash harbor/run.sh prepull --list
+
+# 预先拉取题目镜像（显示 Docker 原生分层进度条与网速；拉完再跑 Harbor 启动极快）
+bash harbor/run.sh prepull --n-tasks 5
+bash harbor/run.sh prepull --task vllm
 ```
 
 ### 事后重新汇总历史跑分

@@ -105,7 +105,21 @@ function classifyTrialFailure(trial, keikoResult, installDiag, passed) {
     .filter(Boolean)
     .join(' | ')
 
-  // 1. 超时 / 死循环
+  // 1. 基础设施 / 容器环境故障（优先判定环境启动超时，避免误归为模型/工具超时）
+  if (
+    /EnvironmentStartTimeoutError|EnvironmentSetupTimeoutError|SetupTimeoutError|BuildTimeoutError|NON_GLIBC_CONTAINER|GLIBC_VERSION_MISMATCH|KEIKO_BUNDLE_|Docker|Compose|EnvironmentError|SetupError|ImagePull|OOMKilled|ECONNRESET|ENOTFOUND|rate[_ -]?limit|\b429\b|\b502\b|\b503\b|\b504\b/i.test(
+      combined,
+    ) ||
+    (!keikoResult && Boolean(exceptionType) && !/AgentTimeoutError/i.test(exceptionType)) ||
+    runStatus === 'runner_error'
+  ) {
+    return {
+      category: 'infra_error',
+      detail: installDiag?.code || exceptionType || errorReason || 'infra_error',
+    }
+  }
+
+  // 2. 超时 / 死循环（仅限已进入 Agent/模型/工具阶段的超时）
   if (
     keikoResult?.timedOutByRunner === true ||
     /TimeoutError|AgentTimeoutError|MODEL_TIMEOUT|MODEL_IDLE_TIMEOUT|TOOL_TIMEOUT|MAX_TURNS_EXCEEDED/i.test(combined)
@@ -113,20 +127,6 @@ function classifyTrialFailure(trial, keikoResult, installDiag, passed) {
     return {
       category: 'timeout_or_loop',
       detail: errorReason || exceptionType || 'timed_out',
-    }
-  }
-
-  // 2. 基础设施 / 容器环境故障（不应归咎于模型能力）
-  if (
-    /NON_GLIBC_CONTAINER|GLIBC_VERSION_MISMATCH|KEIKO_BUNDLE_|Docker|Compose|EnvironmentError|SetupError|ImagePull|OOMKilled|ECONNRESET|ENOTFOUND|rate[_ -]?limit|\b429\b|\b502\b|\b503\b|\b504\b/i.test(
-      combined,
-    ) ||
-    (!keikoResult && Boolean(exceptionType)) ||
-    runStatus === 'runner_error'
-  ) {
-    return {
-      category: 'infra_error',
-      detail: installDiag?.code || exceptionType || errorReason || 'infra_error',
     }
   }
 
