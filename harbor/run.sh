@@ -201,7 +201,7 @@ if [[ "$MODE" != "smoke" && "$MODE" != "sample" && "$MODE" != "full" ]]; then
   exit 1
 fi
 
-TASK_NAME=""
+TASK_NAMES=()
 SAMPLE_LIMIT="5"
 ALLOW_DIRTY="false"
 CLI_BUNDLE=""
@@ -210,8 +210,8 @@ EXTRA_HARBOR_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --task)
-      TASK_NAME="${2:-}"
+    --task|--task-name|--include-task-name)
+      TASK_NAMES+=("${2:-}")
       shift 2
       ;;
     --n-tasks|--limit)
@@ -358,6 +358,11 @@ elif [[ "$MODE" == "sample" ]]; then
   ATTEMPTS="1"
 fi
 
+TASK_FILTER_JOINED=""
+if [[ ${#TASK_NAMES[@]} -gt 0 ]]; then
+  TASK_FILTER_JOINED="$(IFS=,; echo "${TASK_NAMES[*]}")"
+fi
+
 # 写入脱敏后的实验清单（不含任何 API Key），区分评测仓版本与被测 Keiko 版本。
 node --input-type=module -e '
 import fs from "node:fs";
@@ -407,13 +412,22 @@ fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
   "$BENCH_BRANCH" "$BENCH_COMMIT" "$BENCH_DIRTY" \
   "$BUNDLE_PATH" "$BUNDLE_SHA256" \
   "$KEIKO_BENCH_API" "$KEIKO_BENCH_BASE_URL" "$KEIKO_BENCH_MODEL_ID" "$KEIKO_BENCH_THINKING" \
-  "$HARBOR_VERSION" "$DOCKER_VERSION" "$TASK_NAME" "$SAMPLE_LIMIT"
+  "$HARBOR_VERSION" "$DOCKER_VERSION" "$TASK_FILTER_JOINED" "$SAMPLE_LIMIT"
 
 # 动态检测当前已安装 Harbor CLI 支持的自定义 Agent 与任务限制参数名，兼容不同小版本。
 HARBOR_HELP="$(harbor run --help 2>&1 || true)"
 AGENT_FLAG="--agent-import-path"
-if ! grep -q -- "--agent-import-path" <<<"$HARBOR_HELP"; then
+if ! grep -qE '(^|[[:space:]])--agent-import-path([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
   AGENT_FLAG="--agent"
+fi
+
+TASK_FLAG="--include-task-name"
+if grep -qE '(^|[[:space:]])--include-task-name([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
+  TASK_FLAG="--include-task-name"
+elif grep -qE '(^|[[:space:]])--task-name([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
+  TASK_FLAG="--task-name"
+else
+  TASK_FLAG="--task"
 fi
 
 HARBOR_CMD=(
@@ -427,22 +441,28 @@ HARBOR_CMD=(
   --jobs-dir "$JOBS_DIR"
 )
 
-if [[ "$MODE" == "smoke" ]]; then
-  if [[ -n "$TASK_NAME" ]]; then
-    if grep -q -- "--task-name" <<<"$HARBOR_HELP"; then
-      HARBOR_CMD+=(--task-name "$TASK_NAME")
-    else
-      HARBOR_CMD+=(--task "$TASK_NAME")
+DATASET_NAMESPACE=""
+if [[ "$KEIKO_BENCH_DATASET" == */* ]]; then
+  DATASET_NAMESPACE="${KEIKO_BENCH_DATASET%%/*}"
+fi
+
+if [[ ${#TASK_NAMES[@]} -gt 0 ]]; then
+  for task_item in "${TASK_NAMES[@]}"; do
+    if [[ -n "$DATASET_NAMESPACE" && "$task_item" != */* && "$task_item" != *\** ]]; then
+      task_item="$DATASET_NAMESPACE/$task_item"
     fi
-  elif grep -q -- "--n-tasks" <<<"$HARBOR_HELP"; then
+    HARBOR_CMD+=("$TASK_FLAG" "$task_item")
+  done
+elif [[ "$MODE" == "smoke" ]]; then
+  if grep -qE '(^|[[:space:]])--n-tasks([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
     HARBOR_CMD+=(--n-tasks 1)
-  elif grep -q -- " -l," <<<"$HARBOR_HELP" || grep -q -- "--limit" <<<"$HARBOR_HELP"; then
+  elif grep -qE '(^|[[:space:]])-l([[:space:],]|$)|(^|[[:space:]])--limit([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
     HARBOR_CMD+=(-l 1)
   fi
 elif [[ "$MODE" == "sample" ]]; then
-  if grep -q -- "--n-tasks" <<<"$HARBOR_HELP"; then
+  if grep -qE '(^|[[:space:]])--n-tasks([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
     HARBOR_CMD+=(--n-tasks "$SAMPLE_LIMIT")
-  elif grep -q -- " -l," <<<"$HARBOR_HELP" || grep -q -- "--limit" <<<"$HARBOR_HELP"; then
+  elif grep -qE '(^|[[:space:]])-l([[:space:],]|$)|(^|[[:space:]])--limit([[:space:],=]|$)' <<<"$HARBOR_HELP"; then
     HARBOR_CMD+=(-l "$SAMPLE_LIMIT")
   fi
 fi

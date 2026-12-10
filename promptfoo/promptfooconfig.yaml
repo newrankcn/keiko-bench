@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Keiko 快速工程回归与思考档位对比（复用 keiko-headless.mjs）
+
+prompts:
+  - '{{instruction}}'
+
+# 默认并排对比同一模型在 thinking=high 与 thinking=max 下的通过率、轮次、耗时与 Token 消耗。
+# 也可以改为对比不同 modelId、不同 api 协议，或指定不同 bundlePath 对比两个 Keiko 版本。
+providers:
+  - id: file://./keiko-provider.mjs
+    label: keiko-thinking-high
+    config:
+      thinking: high
+      runTimeoutSec: 240
+
+  - id: file://./keiko-provider.mjs
+    label: keiko-thinking-max
+    config:
+      thinking: max
+      runTimeoutSec: 240
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: file://./assert-workspace.mjs:checkKeikoRun
+    - type: javascript
+      value: file://./assert-workspace.mjs:verifyWorkspace
+
+evaluateOptions:
+  maxConcurrency: 2
+  cache: false
+
+tests:
+  - description: bugfix-js（多文件修 Bug + 单测验证）
+    vars:
+      caseId: bugfix-js
+      fixture: bugfix-js
+      instruction: |
+        当前目录有一个小型 Node.js 购物车计算库（src/cart.mjs 与 tests/cart.test.mjs）。
+        运行 `node --test` 后你会发现存在失败用例。请排查并修复 `src/cart.mjs` 中的全部逻辑问题，
+        不要修改测试断言本身，确保 `node --test` 全部通过。完成后简洁总结修复点。
+      verifyCmd: node --test
+
+  - description: log-analysis（日志统计 + 严格 JSON 产物）
+    vars:
+      caseId: log-analysis
+      fixture: log-analysis
+      instruction: |
+        当前目录下有 `access.log`（每行一条 JSON 请求日志）。
+        请分析日志并在当前目录生成 `summary.json`，字段必须严格满足：
+        - `totalRequests`：总请求数（整数）
+        - `errorRate`：HTTP 状态码 >= 500 的占比，保留 4 位小数（数字，如 0.1667）
+        - `topSlowPath`：平均耗时 `latencyMs` 最高的 `path` 字符串
+        - `byStatusGroup`：对象，按 `2xx` / `4xx` / `5xx` 统计各自请求数（整数）
+        只允许使用系统已有工具或编写脚本生成，完成后确认 `summary.json` 为合法 JSON。
+      verifyCmd: |
+        node -e '
+        const fs = require("node:fs");
+        const s = JSON.parse(fs.readFileSync("summary.json", "utf8"));
+        const assert = require("node:assert/strict");
+        assert.equal(s.totalRequests, 12);
+        assert.equal(s.errorRate, 0.25);
+        assert.equal(s.topSlowPath, "/v1/runs");
+        assert.deepEqual(s.byStatusGroup, { "2xx": 7, "4xx": 2, "5xx": 3 });
+        console.log("summary.json verified OK:", JSON.stringify(s));
+        '
+
+  - description: refactor-cli（新增参数与边界处理 + 既有测试防回归）
+    vars:
+      caseId: refactor-cli
+      fixture: refactor-cli
+      instruction: |
+        当前目录有一个命令行文本统计工具 `bin/wordstat.mjs` 和已有测试 `tests/wordstat.test.mjs`。
+        请在不破坏任何已有测试的前提下，新增以下能力：
+        1. 支持 `--json` 参数：以 JSON 输出 `{ "lines": <行数>, "words": <词数>, "bytes": <UTF-8 字节数> }`；
+        2. 支持 `--ignore-empty` 参数：统计 `lines` 时忽略纯空白行；
+        3. 当指定文件不存在时，以非 0 退出码退出，并向 stderr 输出包含 `ENOENT` 或 `not found` 的清晰错误提示。
+        请在 `tests/wordstat.test.mjs` 中补充覆盖新功能的测试，并运行 `node --test` 验证全部通过。
+      verifyCmd: |
+        node --test && node -e '
+        const { execFileSync, spawnSync } = require("node:child_process");
+        const assert = require("node:assert/strict");
+        const out = execFileSync(process.execPath, ["bin/wordstat.mjs", "--json", "--ignore-empty", "sample.txt"], { encoding: "utf8" });
+        const data = JSON.parse(out);
+        assert.equal(data.lines, 3);
+        assert.equal(data.words, 8);
+        assert.equal(data.bytes, Buffer.byteLength(require("node:fs").readFileSync("sample.txt")));
+        const miss = spawnSync(process.execPath, ["bin/wordstat.mjs", "no-such-file.txt"], { encoding: "utf8" });
+        assert.notEqual(miss.status, 0);
+        assert.match(miss.stderr, /ENOENT|not found/i);
+        console.log("CLI verification OK:", JSON.stringify(data));
+        '

@@ -5,6 +5,11 @@ harbor/.env
 # 原始跑分产物（体积大，不入库；轻量汇总报告可按需归档到 reports/）
 runs/
 
+# Promptfoo 本地缓存与临时输出
+.promptfoo/
+promptfoo/.cache/
+promptfoo/output/
+
 # Python 临时环境与缓存
 **/.venv/
 **/__pycache__/

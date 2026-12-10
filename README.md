@@ -16,6 +16,7 @@
 | `harbor/prepull.mjs` | 预拉取已缓存题目的 Docker 镜像（调用原生 `docker pull` 显示分层进度条与网速，支持 `--list` 查看镜像状态） |
 | `harbor/watch.mjs` | 实时进度看板（展示活跃 `docker` 子进程、每题所处阶段、模型轮次、正在执行的工具与最新事件流） |
 | `harbor/summarize.mjs` | 汇总 Harbor `result.json` 与 Keiko `keiko-result.json`，输出总通过率、Pass^k、Prompt Cache 命中率、TTFT/TPS、工具失败率及 4 类失败归因 |
+| `promptfoo/` | Promptfoo 轻量快速回归与 Web UI 并排对比套件（复用 `harbor/keiko-headless.mjs` 与 `harbor/.env`，详见 [promptfoo/README.md](./promptfoo/README.md)） |
 | `reports/` | 轻量化版本评测报告归档目录（可选择性提交 `manifest.json` / `summary.json` / `report.md`） |
 | `runs/` | 原始跑分产物输出目录（默认忽略，不提交到 Git） |
 
