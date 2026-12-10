@@ -882,12 +882,35 @@ async function main() {
     const agentId = agentList.defaultAgentId || agentList.agents?.[0]?.id || 'main'
     result.agentId = agentId
 
-    await client.request('PUT', `/v1/agents/${encodeURIComponent(agentId)}/model`, {
-      modelId: compositeModelId,
-    })
-    await client.request('PUT', `/v1/agents/${encodeURIComponent(agentId)}/access-mode`, {
-      accessMode: 'full',
-    })
+    const matchedAgent = Array.isArray(agentList.agents)
+      ? agentList.agents.find((item) => item.id === agentId)
+      : null
+    let agentRevision = matchedAgent?.revision ?? null
+    if (!agentRevision) {
+      const detail = await client
+        .request('GET', `/v1/agents/${encodeURIComponent(agentId)}`)
+        .catch(() => null)
+      agentRevision = detail?.agent?.revision ?? null
+    }
+
+    const bindModelHeaders = agentRevision ? { 'If-Match': `"${agentRevision}"` } : {}
+    const boundModel = await client.request(
+      'PUT',
+      `/v1/agents/${encodeURIComponent(agentId)}/model`,
+      { modelId: compositeModelId },
+      bindModelHeaders,
+    )
+    if (boundModel?.agent?.revision) {
+      agentRevision = boundModel.agent.revision
+    }
+
+    const accessModeHeaders = agentRevision ? { 'If-Match': `"${agentRevision}"` } : {}
+    await client.request(
+      'PUT',
+      `/v1/agents/${encodeURIComponent(agentId)}/access-mode`,
+      { accessMode: 'full' },
+      accessModeHeaders,
+    )
 
     const sessionResponse = await client.request('POST', '/v1/sessions', {
       agentId,

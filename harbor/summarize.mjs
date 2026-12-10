@@ -113,9 +113,11 @@ function classifyTrialFailure(trial, keikoResult, installDiag, passed) {
     (!keikoResult && Boolean(exceptionType) && !/AgentTimeoutError/i.test(exceptionType)) ||
     runStatus === 'runner_error'
   ) {
+    const installFailCode = installDiag?.ok === false ? installDiag.code : null
+    const runnerErrShort = runnerError ? runnerError.split(/\r?\n/)[0] : null
     return {
       category: 'infra_error',
-      detail: installDiag?.code || exceptionType || errorReason || 'infra_error',
+      detail: installFailCode || runnerErrShort || errorReason || exceptionType || 'infra_error',
     }
   }
 

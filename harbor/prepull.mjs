@@ -85,18 +85,18 @@ function discoverCachedTasks(rootDir) {
     if (hasTaskToml) {
       const tomlPath = path.join(currentDir, 'task.toml')
       const content = fs.readFileSync(tomlPath, 'utf8')
-      const image = extractDockerImage(content)
+      const images = extractDockerImages(content)
       const hasDockerfile =
         fs.existsSync(path.join(currentDir, 'environment', 'Dockerfile')) ||
         fs.existsSync(path.join(currentDir, 'Dockerfile'))
-      const taskName = path.basename(currentDir)
+      const taskName = resolveTaskName(currentDir)
       const stat = fs.statSync(tomlPath)
       const existing = byName.get(taskName)
       if (!existing || stat.mtimeMs > existing.mtimeMs) {
         byName.set(taskName, {
           taskName,
           taskDir: currentDir,
-          image,
+          images,
           hasDockerfile,
           mtimeMs: stat.mtimeMs,
         })
@@ -117,25 +117,39 @@ function discoverCachedTasks(rootDir) {
     .map(({ mtimeMs: _mtime, ...rest }) => rest)
 }
 
-/** 从 `task.toml` 内容中提取 `[environment]` 区块的 `docker_image` 或 `image` 值。 */
-function extractDockerImage(tomlText) {
+/**
+ * 从缓存目录路径推导题目名：Harbor 0.28+ 会将任务存放在 `<task-name>/<hash-or-version>/task.toml`，
+ * 若叶目录为十六进制哈希或版本号，则取上一级父目录作为题名。
+ */
+function resolveTaskName(taskDir) {
+  const leaf = path.basename(taskDir)
+  if (/^[a-f0-9]{12,64}$/i.test(leaf) || /^v?\d+\.\d+(?:\.\d+)?(?:[-+].+)?$/.test(leaf)) {
+    const parent = path.basename(path.dirname(taskDir))
+    if (parent && parent !== 'tasks' && parent !== 'packages' && parent !== 'harbor') {
+      return parent
+    }
+  }
+  return leaf
+}
+
+/** 从 `task.toml` 提取全部去重后的预构建镜像（覆盖 `[environment]` 与 `[verifier]` 区块）。 */
+function extractDockerImages(tomlText) {
   const lines = tomlText.split(/\r?\n/)
-  let inEnvSection = false
-  let fallbackImage = null
+  const ordered = []
+  const seen = new Set()
 
   for (const rawLine of lines) {
     const line = rawLine.replace(/#.*$/, '').trim()
     if (!line) continue
-    if (line.startsWith('[') && line.endsWith(']')) {
-      inEnvSection = line === '[environment]'
-      continue
-    }
     const match = line.match(/^(?:docker_image|image)\s*=\s*["']([^"']+)["']/)
     if (!match) continue
-    if (inEnvSection) return match[1].trim()
-    if (!fallbackImage) fallbackImage = match[1].trim()
+    const image = match[1].trim()
+    if (image && !seen.has(image)) {
+      seen.add(image)
+      ordered.push(image)
+    }
   }
-  return fallbackImage
+  return ordered
 }
 
 /** 读取本机已存在的 Docker 镜像（`repo:tag` 与 `repo@digest` 集合），便于跳过重复拉取。 */
@@ -158,10 +172,30 @@ function getLocalDockerImages() {
   return local
 }
 
+/** 判断镜像是否已存在于本机 Docker（兼容 `repo:tag`、`repo@sha256:...` 与 `repo:tag@sha256:...` 三种写法）。 */
 function isImagePresentLocally(image, localImages) {
-  if (localImages.has(image)) return true
-  if (!image.includes(':') && !image.includes('@') && localImages.has(`${image}:latest`)) {
-    return true
+  const normalized = image.replace(/^docker\.io\//, '')
+  if (localImages.has(image) || localImages.has(normalized)) return true
+
+  const atIndex = normalized.indexOf('@')
+  if (atIndex !== -1) {
+    const beforeAt = normalized.slice(0, atIndex)
+    const digest = normalized.slice(atIndex + 1)
+    const lastSlash = beforeAt.lastIndexOf('/')
+    const lastColon = beforeAt.lastIndexOf(':')
+    const repoOnly = lastColon > lastSlash ? beforeAt.slice(0, lastColon) : beforeAt
+    if (localImages.has(`${repoOnly}@${digest}`) || localImages.has(`docker.io/${repoOnly}@${digest}`)) {
+      return true
+    }
+    if (localImages.has(beforeAt) || localImages.has(`docker.io/${beforeAt}`)) {
+      return true
+    }
+  }
+
+  if (!normalized.includes(':') && !normalized.includes('@')) {
+    if (localImages.has(`${normalized}:latest`) || localImages.has(`docker.io/${normalized}:latest`)) {
+      return true
+    }
   }
   return false
 }
@@ -178,7 +212,11 @@ function main() {
 
   if (options.taskFilter) {
     const needle = options.taskFilter.toLowerCase()
-    tasks = tasks.filter((item) => item.taskName.toLowerCase().includes(needle))
+    tasks = tasks.filter(
+      (item) =>
+        item.taskName.toLowerCase().includes(needle) ||
+        item.images.some((img) => img.toLowerCase().includes(needle)),
+    )
   }
   if (options.limit !== null) {
     tasks = tasks.slice(0, options.limit)
@@ -193,24 +231,28 @@ function main() {
 
   if (options.listOnly) {
     let cachedCount = 0
+    let needPullCount = 0
     let buildOnlyCount = 0
     console.log(`[keiko-bench] Cache dir: ${options.cacheDir} (${tasks.length} task(s))`)
     console.log('')
     for (const item of tasks) {
-      if (!item.image) {
+      if (item.images.length === 0) {
         buildOnlyCount += 1
         const tag = item.hasDockerfile ? 'BUILD_ONLY' : 'NO_IMAGE'
         console.log(`  [${tag.padEnd(10)}] ${item.taskName}`)
       } else {
-        const present = isImagePresentLocally(item.image, localImages)
-        if (present) cachedCount += 1
-        const tag = present ? 'CACHED' : 'NEED_PULL'
-        console.log(`  [${tag.padEnd(10)}] ${item.taskName}  ->  ${item.image}`)
+        for (const img of item.images) {
+          const present = isImagePresentLocally(img, localImages)
+          if (present) cachedCount += 1
+          else needPullCount += 1
+          const tag = present ? 'CACHED' : 'NEED_PULL'
+          console.log(`  [${tag.padEnd(10)}] ${item.taskName}  ->  ${img}`)
+        }
       }
     }
     console.log('')
     console.log(
-      `Summary: total=${tasks.length}, cached=${cachedCount}, need_pull=${tasks.length - cachedCount - buildOnlyCount}, build_only=${buildOnlyCount}`,
+      `Summary: tasks=${tasks.length}, cached_images=${cachedCount}, need_pull=${needPullCount}, build_only=${buildOnlyCount}`,
     )
     return
   }
@@ -220,15 +262,17 @@ function main() {
   let skippedCount = 0
 
   for (const item of tasks) {
-    if (!item.image) {
+    if (item.images.length === 0) {
       buildOnlyTasks.push(item)
       continue
     }
-    if (!options.forcePull && isImagePresentLocally(item.image, localImages)) {
-      skippedCount += 1
-      continue
+    for (const img of item.images) {
+      if (!options.forcePull && isImagePresentLocally(img, localImages)) {
+        skippedCount += 1
+        continue
+      }
+      pullTargets.push({ taskName: item.taskName, image: img })
     }
-    pullTargets.push(item)
   }
 
   console.log(
