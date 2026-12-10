@@ -64,6 +64,7 @@ if [[ "$CMD" == "-h" || "$CMD" == "--help" ]]; then
 fi
 
 load_dotenv_defaults "$ENV_FILE"
+export PROMPTFOO_DISABLE_TELEMETRY="${PROMPTFOO_DISABLE_TELEMETRY:-1}"
 
 if [[ "$CMD" == "view" ]]; then
   cd "$PROMPTFOO_DIR"

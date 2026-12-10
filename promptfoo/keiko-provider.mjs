@@ -129,9 +129,12 @@ export default class KeikoPromptfooProvider {
    * @param {{ id?: string, label?: string, config?: Record<string, unknown> }} options
    */
   constructor(options = {}) {
-    this.providerId = options.id || 'keiko-headless'
-    this.label = options.label || this.providerId
     this.config = options.config || {}
+    const thinking = this.config.thinking || process.env.KEIKO_BENCH_THINKING || 'high'
+    const modelId = this.config.modelId || process.env.KEIKO_BENCH_MODEL_ID || 'default'
+    this.label = options.label || `keiko-${modelId}-${thinking}`
+    // 当多个 provider 复用同一文件脚本时，必须返回唯一 id 避免 Web UI 标签冲突。
+    this.providerId = options.label || `keiko:${modelId}:${thinking}`
   }
 
   id() {

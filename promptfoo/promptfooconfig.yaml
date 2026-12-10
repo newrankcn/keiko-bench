@@ -22,9 +22,9 @@ providers:
 defaultTest:
   assert:
     - type: javascript
-      value: file://./assert-workspace.mjs:checkKeikoRun
+      value: file://./assert-keiko-run.mjs
     - type: javascript
-      value: file://./assert-workspace.mjs:verifyWorkspace
+      value: file://./assert-workspace.mjs
 
 evaluateOptions:
   maxConcurrency: 2

@@ -14,7 +14,7 @@
 bash promptfoo/run.sh eval
 
 # 只跑单条用例（按描述正则过滤）
-bash promptfoo/run.sh eval -- --filter-description "bugfix-js"
+bash promptfoo/run.sh eval -- --filter-pattern "bugfix-js"
 
 # 打开 Promptfoo 本地 Web UI 查看并排对比表（得分、耗时、Token、轮次、工具统计、测试输出）
 bash promptfoo/run.sh view
